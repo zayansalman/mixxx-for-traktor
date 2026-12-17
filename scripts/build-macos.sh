@@ -412,6 +412,10 @@ package_app() {
 
     name_app "$app"
 
+    # Drop debug information: the linker's debug map records build folder paths.
+    log "Stripping debug information"
+    strip -S "$app/Contents/MacOS/Mixxx" 2>/dev/null
+
     log "Signing (ad-hoc, no entitlements, not sandboxed)"
     sign_app "$app"
 
