@@ -1,0 +1,1657 @@
+Controller shared data API (upstream draft mixxxdj/mixxx#16129)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 537c55f..7dfd19d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1229,6 +1229,7 @@ add_library(
+   src/controllers/controllermappingtablemodel.cpp
+   src/controllers/controlleroutputmappingtablemodel.cpp
+   src/controllers/controlpickermenu.cpp
++  src/controllers/controllershareddata.cpp
+   src/controllers/legacycontrollermappingfilehandler.cpp
+   src/controllers/legacycontrollermapping.cpp
+   src/controllers/delegates/controldelegate.cpp
+@@ -1260,6 +1261,8 @@ add_library(
+   src/controllers/scripting/legacy/controllerscriptinterfacelegacy.cpp
+   src/controllers/scripting/legacy/scriptconnection.cpp
+   src/controllers/scripting/legacy/scriptconnectionjsproxy.cpp
++  src/controllers/scripting/legacy/shareddataconnection.cpp
++  src/controllers/scripting/legacy/shareddataconnectionjsproxy.cpp
+   src/controllers/softtakeover.cpp
+   src/coreservices.cpp
+   src/database/mixxxdb.cpp
+@@ -2894,6 +2898,7 @@ if(BUILD_TESTING)
+     src/test/controller_mapping_settings_test.cpp
+     src/test/controllers/controller_columnid_regression_test.cpp
+     src/test/controllerscriptenginelegacy_test.cpp
++    src/test/controllershareddata_test.cpp
+     src/test/controlobjecttest.cpp
+     src/test/controlobjectaliastest.cpp
+     src/test/controlobjectscripttest.cpp
+diff --git a/res/controllers/engine-api.d.ts b/res/controllers/engine-api.d.ts
+index b118556..b666472 100644
+--- a/res/controllers/engine-api.d.ts
++++ b/res/controllers/engine-api.d.ts
+@@ -34,6 +34,66 @@ declare interface ScriptConnection {
+     readonly isConnected: boolean;
+ }
+ 
++/**
++ * Entity types for the controller shared data system.
++ *
++ * Entities are logical components defined by controller mappings.
++ * They bear no direct relation to Mixxx groups, but follow similar conventions.
++ */
++declare namespace Entities {
++    type Mixer = 'mixer';
++    type Main = 'main';
++    type Library = 'library';
++    type Decks = 'deck1' | 'deck2';
++    type Channels = 'channel1' | 'channel2' | 'channel3' | 'channel4';
++    type Controller = 'controller';
++}
++
++/**
++ * Union of all valid entity values for the shared data system.
++ */
++type Entity = Entities.Mixer | Entities.Main | Entities.Library | Entities.Decks | Entities.Channels | Entities.Controller;
++
++/**
++ * Primitive types allowed in shared data values.
++ */
++type SafePrimitive = string | number | boolean | null;
++
++/**
++ * Value types allowed in shared data — primitives or arrays of primitives.
++ */
++type SafeValue = SafePrimitive | SafePrimitive[];
++
++/** SharedDataConnectionJSProxy */
++
++declare interface SharedDataConnection {
++    /**
++     * Disconnect the shared data connection, established by
++     * {@link engine.makeSharedValueConnection}.
++     *
++     * @returns Returns true if the connection has been disconnected successfully
++     */
++    disconnect(): boolean;
++
++    /**
++     * Triggers the execution of the callback function of the shared data
++     * connection with the current value.
++     */
++    trigger(): void;
++
++    /**
++     * String representation of the unique UUID of this connection instance
++     */
++    readonly id: string;
++
++    /**
++     * Whether this connection is currently active.
++     * This is always true for a newly created instance and usually false
++     * after calling {@link disconnect}.
++     */
++    readonly isConnected: boolean;
++}
++
+ /** JavascriptPlayerProxy */
+ 
+ declare interface Player {
+@@ -162,6 +222,51 @@ declare namespace engine {
+      */
+     function setValue<TGroup extends MixxxControls.Group>(group: TGroup, name: MixxxControls.CtrlRW<TGroup>, newValue: number): void;
+ 
++    // ---- Shared Data API ----
++
++    /**
++     * Gets a shared data value for the given entity and key.
++     * The namespace is automatically set by the engine based on the controller mapping.
++     *
++     * @param entity The entity name, e.g. "deck1", "mixer", "controller"
++     * @param key The key name, e.g. "shift", "brightness"
++     * @returns The stored value, or undefined if the value does not exist
++     */
++    function getSharedValue(entity: Entity, key: string): SafeValue | undefined;
++
++    /**
++     * Sets a shared data value for the given entity and key.
++     * The namespace is automatically set by the engine based on the controller mapping.
++     *
++     * Setting a value triggers "updated" signals to all subscribers across
++     * the engine, QML, and other controllers. The controller that initiated
++     * the change does NOT receive a notification for its own update.
++     *
++     * @param entity The entity name, e.g. "deck1", "mixer", "controller"
++     * @param key The key name, e.g. "shift", "brightness"
++     * @param value The value to store (must be a SafeValue type)
++     */
++    function setSharedValue(entity: Entity, key: string, value: SafeValue): void;
++
++    type SharedDataCallback = (value: SafeValue, entity: Entity, key: string) => void;
++
++    /**
++     * Subscribes to changes of a shared data value.
++     * The namespace is automatically set by the engine based on the controller mapping.
++     *
++     * The callback receives (value, entity, key) when the specified data changes.
++     * Note: The controller that initiated a change does NOT receive a
++     * notification for that change, to prevent circular signal loops.
++     *
++     * @param entity The entity name, e.g. "deck1", "mixer", "controller"
++     * @param key The key name, e.g. "shift", "brightness"
++     * @param callback Function called when the value changes
++     * @returns A SharedDataConnection object on success, otherwise undefined
++     */
++    function makeSharedValueConnection(entity: Entity, key: string, callback: SharedDataCallback): SharedDataConnection | undefined;
++
++    // ---- End Shared Data API ----
++
+     /**
+      * Gets the control value normalized to a range of 0..1
+      *
+diff --git a/src/controllers/bulk/bulkcontroller.cpp b/src/controllers/bulk/bulkcontroller.cpp
+index 0e016c5..7945108 100644
+--- a/src/controllers/bulk/bulkcontroller.cpp
++++ b/src/controllers/bulk/bulkcontroller.cpp
+@@ -241,6 +241,13 @@ QList<std::shared_ptr<AbstractLegacyControllerSetting>> BulkController::getMappi
+     return m_pMapping->getSettings();
+ }
+ 
++QString BulkController::getSharedDataNamespace() {
++    if (!m_pMapping) {
++        return {};
++    }
++    return m_pMapping->sharedDataNamespace();
++}
++
+ #ifdef MIXXX_USE_QML
+ QList<LegacyControllerMapping::QMLModuleInfo> BulkController::getMappingModules() {
+     if (!m_pMapping) {
+diff --git a/src/controllers/bulk/bulkcontroller.h b/src/controllers/bulk/bulkcontroller.h
+index 6944ceb..f4d5842 100644
+--- a/src/controllers/bulk/bulkcontroller.h
++++ b/src/controllers/bulk/bulkcontroller.h
+@@ -78,6 +78,7 @@ class BulkController : public Controller {
+ 
+     QList<LegacyControllerMapping::ScriptFileInfo> getMappingScriptFiles() override;
+     QList<std::shared_ptr<AbstractLegacyControllerSetting>> getMappingSettings() override;
++    QString getSharedDataNamespace() override;
+ #ifdef MIXXX_USE_QML
+     QList<LegacyControllerMapping::QMLModuleInfo> getMappingModules() override;
+     QList<LegacyControllerMapping::ScreenInfo> getMappingInfoScreens() override;
+diff --git a/src/controllers/controller.cpp b/src/controllers/controller.cpp
+index cc73de7..9598906 100644
+--- a/src/controllers/controller.cpp
++++ b/src/controllers/controller.cpp
+@@ -3,6 +3,7 @@
+ #include <QJSEngine>
+ #include <algorithm>
+ 
++#include "controllers/controllershareddata.h"
+ #include "controllers/scripting/legacy/controllerscriptenginelegacy.h"
+ #include "moc_controller.cpp"
+ #include "util/cmdlineargs.h"
+@@ -99,6 +100,13 @@ bool Controller::applyMapping(const QString& resourcePath) {
+     m_pScriptEngineLegacy->setScriptFiles(scriptFiles);
+ 
+     m_pScriptEngineLegacy->setSettings(getMappingSettings());
++
++    // Set up shared data if the mapping defines a namespace
++    QString sharedDataNs = getSharedDataNamespace();
++    if (!sharedDataNs.isEmpty() && m_pSharedData) {
++        m_pScriptEngineLegacy->setSharedData(
++                m_pSharedData->namespaced(sharedDataNs));
++    }
+ #ifdef MIXXX_USE_QML
+     m_pScriptEngineLegacy->setModulePaths(getMappingModules());
+     m_pScriptEngineLegacy->setInfoScreens(getMappingInfoScreens());
+diff --git a/src/controllers/controller.h b/src/controllers/controller.h
+index 62f9b19..3dce466 100644
+--- a/src/controllers/controller.h
++++ b/src/controllers/controller.h
+@@ -3,6 +3,7 @@
+ #include <QElapsedTimer>
+ 
+ #include "controllers/controllermappinginfo.h"
++#include "controllers/controllershareddata.h"
+ #include "controllers/legacycontrollermapping.h"
+ #include "util/duration.h"
+ #include "util/runtimeloggingcategory.h"
+@@ -53,6 +54,7 @@ class Controller : public QObject {
+ 
+     virtual QList<LegacyControllerMapping::ScriptFileInfo> getMappingScriptFiles() = 0;
+     virtual QList<std::shared_ptr<AbstractLegacyControllerSetting>> getMappingSettings() = 0;
++    virtual QString getSharedDataNamespace() = 0;
+ #ifdef MIXXX_USE_QML
+     virtual QList<LegacyControllerMapping::QMLModuleInfo> getMappingModules() = 0;
+     virtual QList<LegacyControllerMapping::ScreenInfo> getMappingInfoScreens() = 0;
+@@ -90,6 +92,10 @@ class Controller : public QObject {
+         return m_pScriptEngineLegacy;
+     }
+ 
++    void setSharedData(std::shared_ptr<ControllerSharedData> pSharedData) {
++        m_pSharedData = std::move(pSharedData);
++    }
++
+     virtual bool matchMapping(const MappingInfo& mapping) = 0;
+ 
+   signals:
+@@ -193,6 +199,7 @@ class Controller : public QObject {
+     /// Controllers have multiple ownership over an engine.
+     /// A ControllerScriptEngine must not own a controller.
+     std::shared_ptr<ControllerScriptEngineLegacy> m_pScriptEngineLegacy;
++    std::shared_ptr<ControllerSharedData> m_pSharedData;
+ 
+     // Verbose and unique description of device type, defaults to empty
+     QString m_sDeviceCategory;
+diff --git a/src/controllers/controllermanager.cpp b/src/controllers/controllermanager.cpp
+index fa046b4..ab3463f 100644
+--- a/src/controllers/controllermanager.cpp
++++ b/src/controllers/controllermanager.cpp
+@@ -99,6 +99,7 @@ ControllerManager::ControllerManager(UserSettingsPointer pConfig)
+           m_pControllerLearningEventFilter(
+                   std::make_unique<ControllerLearningEventFilter>()),
+           m_pollTimer(this),
++          m_pSharedData(std::make_shared<ControllerSharedData>()),
+           m_pThread(std::make_unique<QThread>()),
+           m_skipPoll(false) {
+     qRegisterMetaType<std::shared_ptr<LegacyControllerMapping>>(
+@@ -424,6 +425,9 @@ void ControllerManager::openController(Controller* pController) {
+     if (pController->isOpen()) {
+         pController->close();
+     }
++    // Provide the shared data store so that applyMapping() can wire up
++    // namespace-scoped access for the controller's script engine.
++    pController->setSharedData(m_pSharedData);
+     int result = pController->open(m_pConfig->getResourcePath());
+     pollIfAnyControllersOpen();
+ 
+diff --git a/src/controllers/controllermanager.h b/src/controllers/controllermanager.h
+index ff753c2..ea320b3 100644
+--- a/src/controllers/controllermanager.h
++++ b/src/controllers/controllermanager.h
+@@ -7,6 +7,7 @@
+ #include <vector>
+ 
+ #include "controllers/controllerenumerator.h"
++#include "controllers/controllershareddata.h"
+ #include "preferences/usersettings.h"
+ #include "util/duration.h"
+ 
+@@ -40,6 +41,10 @@ class ControllerManager : public QObject {
+     }
+     QString getConfiguredMappingFileForDevice(const QString& name) const;
+ 
++    std::shared_ptr<ControllerSharedData> getSharedData() const {
++        return m_pSharedData;
++    }
++
+     /// Prevent other parts of Mixxx from having to manually connect to our slots
+     void setUpDevices() { emit requestSetUpDevices(); };
+ 
+@@ -98,6 +103,7 @@ class ControllerManager : public QObject {
+     /// before initialized() is emitted. Afterwards only read from the main thread
+     QSharedPointer<MappingInfoEnumerator> m_pMainThreadUserMappingEnumerator;
+     QSharedPointer<MappingInfoEnumerator> m_pMainThreadSystemMappingEnumerator;
++    std::shared_ptr<ControllerSharedData> m_pSharedData;
+     /// Accessed only from the ControllerManager thread via slotPollDevices().
+     bool m_skipPoll;
+ };
+diff --git a/src/controllers/controllershareddata.cpp b/src/controllers/controllershareddata.cpp
+new file mode 100644
+index 0000000..0268532
+--- /dev/null
++++ b/src/controllers/controllershareddata.cpp
+@@ -0,0 +1,83 @@
++#include "controllers/controllershareddata.h"
++
++#include <QReadLocker>
++#include <QWriteLocker>
++
++#include "moc_controllershareddata.cpp"
++
++ControllerSharedData::ControllerSharedData(QObject* parent)
++        : QObject(parent) {
++}
++
++QVariant ControllerSharedData::get(const QString& ns,
++        const QString& entity,
++        const QString& key) const {
++    QReadLocker locker(&m_lock);
++    auto nsIt = m_values.constFind(ns);
++    if (nsIt == m_values.constEnd()) {
++        return QVariant();
++    }
++    auto entityIt = nsIt->constFind(entity);
++    if (entityIt == nsIt->constEnd()) {
++        return QVariant();
++    }
++    auto keyIt = entityIt->constFind(key);
++    if (keyIt == entityIt->constEnd()) {
++        return QVariant();
++    }
++    return *keyIt;
++}
++
++void ControllerSharedData::set(const QString& ns,
++        const QString& entity,
++        const QString& key,
++        const QVariant& value,
++        QObject* sender) {
++    {
++        QWriteLocker locker(&m_lock);
++        // QHash default-constructs entries if they do not exist, no need to
++        // check if they exist already.
++        m_values[ns][entity][key] = value;
++    }
++    // Emit outside the lock to avoid holding it during signal delivery,
++    // which could deadlock if a slot calls back into get().
++    emit updated(ns, entity, key, value, sender);
++}
++
++ControllerNamespacedSharedData* ControllerSharedData::namespaced(
++        const QString& ns) {
++    return new ControllerNamespacedSharedData(this, ns);
++}
++
++ControllerNamespacedSharedData::ControllerNamespacedSharedData(
++        ControllerSharedData* parent, const QString& ns)
++        : QObject(parent),
++          m_namespace(ns) {
++    connect(parent,
++            &ControllerSharedData::updated,
++            this,
++            [this](const QString& ns,
++                    const QString& entity,
++                    const QString& key,
++                    const QVariant& value,
++                    QObject* sender) {
++                if (ns != m_namespace) {
++                    return;
++                }
++                emit updated(entity, key, value, sender);
++            });
++}
++
++QVariant ControllerNamespacedSharedData::get(
++        const QString& entity, const QString& key) const {
++    return static_cast<ControllerSharedData*>(parent())->get(
++            m_namespace, entity, key);
++}
++
++void ControllerNamespacedSharedData::set(const QString& entity,
++        const QString& key,
++        const QVariant& value,
++        QObject* sender) {
++    static_cast<ControllerSharedData*>(parent())->set(
++            m_namespace, entity, key, value, sender);
++}
+diff --git a/src/controllers/controllershareddata.h b/src/controllers/controllershareddata.h
+new file mode 100644
+index 0000000..7457f36
+--- /dev/null
++++ b/src/controllers/controllershareddata.h
+@@ -0,0 +1,94 @@
++#pragma once
++
++#include <QHash>
++#include <QObject>
++#include <QReadWriteLock>
++#include <QVariant>
++
++class ControllerNamespacedSharedData;
++
++/// ControllerSharedData is the central triple-keyed data store that allows
++/// controller script engines to share arbitrary data. Values are organized
++/// as namespace → entity → key → value. Controllers interact through
++/// ControllerNamespacedSharedData wrappers that confine them to their own
++/// namespace.
++///
++/// See the Controller Shared Data proposal for details.
++class ControllerSharedData : public QObject {
++    Q_OBJECT
++  public:
++    explicit ControllerSharedData(QObject* parent = nullptr);
++
++    /// Get a value for a specific namespace/entity/key triple.
++    /// Returns a null QVariant if not found.
++    QVariant get(const QString& ns,
++            const QString& entity,
++            const QString& key) const;
++
++    /// Create a namespace-scoped wrapper for use by a controller.
++    /// The caller owns the returned wrapper.
++    /// @param ns The namespace to restrict access to
++    /// @return The pointer to the newly allocated wrapper
++    ControllerNamespacedSharedData* namespaced(const QString& ns);
++
++  public slots:
++    /// Set a value for a specific namespace/entity/key triple.
++    /// Emits the updated() signal with the originating sender pointer so
++    /// receivers can suppress self-notifications.
++    void set(const QString& ns,
++            const QString& entity,
++            const QString& key,
++            const QVariant& value,
++            QObject* sender = nullptr);
++
++  signals:
++    /// Emitted whenever a value changes. The sender pointer identifies who
++    /// initiated the change so listeners can avoid circular updates.
++    void updated(const QString& ns,
++            const QString& entity,
++            const QString& key,
++            const QVariant& value,
++            QObject* sender);
++
++  private:
++    // Protects m_values for thread-safe access from both the
++    // Controller thread and the GUI thread.
++    mutable QReadWriteLock m_lock;
++    // namespace -> entity -> key -> value
++    QHash<QString, QHash<QString, QHash<QString, QVariant>>> m_values;
++};
++
++/// ControllerNamespacedSharedData restricts access to a single namespace.
++/// It does not hold data itself — all storage is in ControllerSharedData.
++class ControllerNamespacedSharedData : public QObject {
++    Q_OBJECT
++  public:
++    ControllerNamespacedSharedData(
++            ControllerSharedData* parent, const QString& ns);
++
++    QVariant get(const QString& entity, const QString& key) const;
++
++    const QString& ns() const {
++        return m_namespace;
++    }
++
++  public slots:
++    /// Set a value, forwarding to the parent store.
++    /// @param sender The object that initiated the set (used to suppress
++    ///        self-notifications).
++    void set(const QString& entity,
++            const QString& key,
++            const QVariant& value,
++            QObject* sender = nullptr);
++
++  signals:
++    /// Emitted when any value in this namespace changes, excluding changes
++    /// originating from the given sender.
++    void updated(const QString& entity,
++            const QString& key,
++            const QVariant& value,
++            QObject* sender);
++
++  private:
++    QString m_namespace;
++};
+diff --git a/src/controllers/hid/hidcontroller.cpp b/src/controllers/hid/hidcontroller.cpp
+index fb3882a..e3bcb3e 100644
+--- a/src/controllers/hid/hidcontroller.cpp
++++ b/src/controllers/hid/hidcontroller.cpp
+@@ -71,6 +71,13 @@ QList<std::shared_ptr<AbstractLegacyControllerSetting>> HidController::getMappin
+     return m_pMapping->getSettings();
+ }
+ 
++QString HidController::getSharedDataNamespace() {
++    if (!m_pMapping) {
++        return {};
++    }
++    return m_pMapping->sharedDataNamespace();
++}
++
+ #ifdef MIXXX_USE_QML
+ QList<LegacyControllerMapping::QMLModuleInfo> HidController::getMappingModules() {
+     if (!m_pMapping) {
+diff --git a/src/controllers/hid/hidcontroller.h b/src/controllers/hid/hidcontroller.h
+index 1c0a07a..54ccc4d 100644
+--- a/src/controllers/hid/hidcontroller.h
++++ b/src/controllers/hid/hidcontroller.h
+@@ -27,6 +27,7 @@ class HidController final : public Controller {
+ 
+     QList<LegacyControllerMapping::ScriptFileInfo> getMappingScriptFiles() override;
+     QList<std::shared_ptr<AbstractLegacyControllerSetting>> getMappingSettings() override;
++    QString getSharedDataNamespace() override;
+ #ifdef MIXXX_USE_QML
+     QList<LegacyControllerMapping::QMLModuleInfo> getMappingModules() override;
+     QList<LegacyControllerMapping::ScreenInfo> getMappingInfoScreens() override;
+diff --git a/src/controllers/legacycontrollermapping.h b/src/controllers/legacycontrollermapping.h
+index 3e31103..7d74dd8 100644
+--- a/src/controllers/legacycontrollermapping.h
++++ b/src/controllers/legacycontrollermapping.h
+@@ -34,6 +34,7 @@ class LegacyControllerMapping {
+             : m_bDirty(other.m_bDirty),
+               m_productInfo(other.m_productInfo),
+               m_deviceId(other.m_deviceId),
++              m_sharedDataNamespace(other.m_sharedDataNamespace),
+               m_filePath(other.m_filePath),
+               m_name(other.m_name),
+               m_author(other.m_author),
+@@ -246,6 +247,15 @@ class LegacyControllerMapping {
+         return m_deviceId;
+     }
+ 
++    void setSharedDataNamespace(QString sharedDataNamespace) {
++        m_sharedDataNamespace = std::move(sharedDataNamespace);
++        setDirty(true);
++    }
++
++    const QString& sharedDataNamespace() const {
++        return m_sharedDataNamespace;
++    }
++
+     void setFilePath(const QString& filePath) {
+         m_filePath = filePath;
+         setDirty(true);
+@@ -372,6 +382,7 @@ class LegacyControllerMapping {
+     QSet<ProductInfo> m_productInfo;
+ 
+     QString m_deviceId;
++    QString m_sharedDataNamespace;
+     QString m_filePath;
+     QString m_name;
+     QString m_author;
+diff --git a/src/controllers/legacycontrollermappingfilehandler.cpp b/src/controllers/legacycontrollermappingfilehandler.cpp
+index 69af600..0a65c84 100644
+--- a/src/controllers/legacycontrollermappingfilehandler.cpp
++++ b/src/controllers/legacycontrollermappingfilehandler.cpp
+@@ -370,6 +370,13 @@ void LegacyControllerMappingFileHandler::addScriptFilesToMapping(
+     QString deviceId = controller.attribute("id", "");
+     mapping->setDeviceId(deviceId);
+ 
++    // Parse the shared data namespace. If defined, this enables the shared
++    // data API for controllers using this mapping.
++    QString sharedDataNs = controller.attribute("sharedDataNamespace", "");
++    if (!sharedDataNs.isEmpty()) {
++        mapping->setSharedDataNamespace(sharedDataNs);
++    }
++
+     // See TODO in LegacyControllerMapping::DeviceDirection - `direction` should
+     // only be used as a workaround till the bulk integration gets refactored
+     QString deviceDirection = controller.attribute("direction", "").toLower();
+@@ -601,6 +608,9 @@ QDomDocument LegacyControllerMappingFileHandler::buildRootWithScripts(
+     QDomElement controller = doc.createElement("controller");
+     // Strip off the serial number
+     controller.setAttribute("id", rootDeviceName(mapping.deviceId()));
++    if (!mapping.sharedDataNamespace().isEmpty()) {
++        controller.setAttribute("sharedDataNamespace", mapping.sharedDataNamespace());
++    }
+     switch (static_cast<LegacyControllerMapping::DeviceDirection>(
+             mapping.getDeviceDirection().toInt())) {
+     case LegacyControllerMapping::DeviceDirection::Incoming:
+diff --git a/src/controllers/midi/midicontroller.cpp b/src/controllers/midi/midicontroller.cpp
+index 796d32b..8b4aad6 100644
+--- a/src/controllers/midi/midicontroller.cpp
++++ b/src/controllers/midi/midicontroller.cpp
+@@ -75,6 +75,13 @@ QList<std::shared_ptr<AbstractLegacyControllerSetting>> MidiController::getMappi
+     return m_pMapping->getSettings();
+ }
+ 
++QString MidiController::getSharedDataNamespace() {
++    if (!m_pMapping) {
++        return {};
++    }
++    return m_pMapping->sharedDataNamespace();
++}
++
+ #ifdef MIXXX_USE_QML
+ QList<LegacyControllerMapping::QMLModuleInfo> MidiController::getMappingModules() {
+     if (!m_pMapping) {
+diff --git a/src/controllers/midi/midicontroller.h b/src/controllers/midi/midicontroller.h
+index 48efadb..d9f85f3 100644
+--- a/src/controllers/midi/midicontroller.h
++++ b/src/controllers/midi/midicontroller.h
+@@ -43,6 +43,7 @@ class MidiController : public Controller {
+ 
+     QList<LegacyControllerMapping::ScriptFileInfo> getMappingScriptFiles() override;
+     QList<std::shared_ptr<AbstractLegacyControllerSetting>> getMappingSettings() override;
++    QString getSharedDataNamespace() override;
+ #ifdef MIXXX_USE_QML
+     QList<LegacyControllerMapping::QMLModuleInfo> getMappingModules() override;
+     QList<LegacyControllerMapping::ScreenInfo> getMappingInfoScreens() override;
+diff --git a/src/controllers/scripting/controllerscriptenginebase.cpp b/src/controllers/scripting/controllerscriptenginebase.cpp
+index 2137803..bc8feaa 100644
+--- a/src/controllers/scripting/controllerscriptenginebase.cpp
++++ b/src/controllers/scripting/controllerscriptenginebase.cpp
+@@ -311,3 +311,8 @@ void ControllerScriptEngineBase::errorDialogButton(
+ void ControllerScriptEngineBase::throwJSError(const QString& message) {
+     m_pJSEngine->throwError(message);
+ }
++
++void ControllerScriptEngineBase::setSharedData(
++        ControllerNamespacedSharedData* runtimeData) {
++    m_runtimeData = std::unique_ptr<ControllerNamespacedSharedData>(runtimeData);
++}
+diff --git a/src/controllers/scripting/controllerscriptenginebase.h b/src/controllers/scripting/controllerscriptenginebase.h
+index 05bdaba..23b6474 100644
+--- a/src/controllers/scripting/controllerscriptenginebase.h
++++ b/src/controllers/scripting/controllerscriptenginebase.h
+@@ -7,6 +7,7 @@
+ #include <QWaitCondition>
+ #include <memory>
+ 
++#include "controllers/controllershareddata.h"
+ #include "javascriptplayerproxy.h"
+ #include "mixer/playermanager.h"
+ #include "util/runtimeloggingcategory.h"
+@@ -55,6 +56,13 @@ class ControllerScriptEngineBase : public QObject {
+         return m_bTesting;
+     }
+ 
++    /// Takes ownership of runtimeData.
++    void setSharedData(ControllerNamespacedSharedData* runtimeData);
++
++    ControllerNamespacedSharedData* getSharedData() {
++        return m_runtimeData.get();
++    }
++
+     static void registerPlayerManager(std::shared_ptr<PlayerManager> pPlayerManager);
+ 
+     static void registerTrackCollectionManager(
+@@ -83,6 +91,7 @@ class ControllerScriptEngineBase : public QObject {
+     bool m_bErrorsAreFatal;
+ #endif
+     std::shared_ptr<QJSEngine> m_pJSEngine;
++    std::unique_ptr<ControllerNamespacedSharedData> m_runtimeData;
+ 
+     Controller* m_pController;
+     const RuntimeLoggingCategory m_logger;
+@@ -122,4 +131,5 @@ class ControllerScriptEngineBase : public QObject {
+ 
+     friend class ColorMapperJSProxy;
+     friend class MidiControllerTest;
++    friend class ControllerSharedDataTest;
+ };
+diff --git a/src/controllers/scripting/legacy/controllerscriptenginelegacy.h b/src/controllers/scripting/legacy/controllerscriptenginelegacy.h
+index e073f92..24c930f 100644
+--- a/src/controllers/scripting/legacy/controllerscriptenginelegacy.h
++++ b/src/controllers/scripting/legacy/controllerscriptenginelegacy.h
+@@ -141,4 +141,5 @@ class ControllerScriptEngineLegacy : public ControllerScriptEngineBase {
+ 
+     friend class ControllerScriptEngineLegacyTest;
+     friend class MidiControllerTest;
++    friend class ControllerSharedDataTest;
+ };
+diff --git a/src/controllers/scripting/legacy/controllerscriptinterfacelegacy.cpp b/src/controllers/scripting/legacy/controllerscriptinterfacelegacy.cpp
+index 899e998..bd11882 100644
+--- a/src/controllers/scripting/legacy/controllerscriptinterfacelegacy.cpp
++++ b/src/controllers/scripting/legacy/controllerscriptinterfacelegacy.cpp
+@@ -6,8 +6,10 @@
+ #include "control/controlobject.h"
+ #include "control/controlobjectscript.h"
+ #include "control/controlpotmeter.h"
++#include "controllers/controllershareddata.h"
+ #include "controllers/scripting/legacy/controllerscriptenginelegacy.h"
+ #include "controllers/scripting/legacy/scriptconnectionjsproxy.h"
++#include "controllers/scripting/legacy/shareddataconnectionjsproxy.h"
+ #include "mixer/playermanager.h"
+ #include "moc_controllerscriptinterfacelegacy.cpp"
+ #include "util/cmdlineargs.h"
+@@ -52,6 +54,13 @@ ControllerScriptInterfaceLegacy::ControllerScriptInterfaceLegacy(
+         m_spinbackActive[i] = false;
+         m_softStartActive[i] = false;
+     }
++
++    if (m_pScriptEngineLegacy->getSharedData()) {
++        connect(m_pScriptEngineLegacy->getSharedData(),
++                &ControllerNamespacedSharedData::updated,
++                this,
++                &ControllerScriptInterfaceLegacy::onSharedDataUpdated);
++    }
+ }
+ 
+ ControllerScriptInterfaceLegacy::~ControllerScriptInterfaceLegacy() {
+@@ -173,6 +182,184 @@ void ControllerScriptInterfaceLegacy::setValue(
+     }
+ }
+ 
++QJSValue ControllerScriptInterfaceLegacy::getSharedValue(
++        const QString& entity, const QString& key) {
++    auto pJsEngine = m_pScriptEngineLegacy->jsEngine();
++    VERIFY_OR_DEBUG_ASSERT(pJsEngine) {
++        return QJSValue();
++    }
++    auto* pSharedData = m_pScriptEngineLegacy->getSharedData();
++    if (!pSharedData) {
++        m_pScriptEngineLegacy->throwJSError(
++                QStringLiteral("No shared data available. Make sure a valid "
++                               "namespace is defined in the mapping."));
++        return QJSValue();
++    }
++
++    QVariant val = pSharedData->get(entity, key);
++    if (!val.isValid()) {
++        return QJSValue(QJSValue::UndefinedValue);
++    }
++    return pJsEngine->toScriptValue(val);
++}
++
++namespace {
++
++/// Returns true if a QVariant holds one of the SafePrimitive types
++/// allowed by the engine API: string, number, boolean, or null.
++bool isSafePrimitive(const QVariant& v) {
++    if (v.isNull()) {
++        return true;
++    }
++    switch (v.typeId()) {
++    case QMetaType::Bool:
++    case QMetaType::Int:
++    case QMetaType::UInt:
++    case QMetaType::LongLong:
++    case QMetaType::ULongLong:
++    case QMetaType::Double:
++    case QMetaType::Float:
++    case QMetaType::QString:
++        return true;
++    default:
++        return false;
++    }
++}
++
++/// Returns true if a QVariant holds a SafeValue type:
++/// a SafePrimitive or an array of SafePrimitives.
++bool isSafeValue(const QVariant& v) {
++    if (isSafePrimitive(v)) {
++        return true;
++    }
++    if (v.typeId() == QMetaType::QVariantList) {
++        const QVariantList list = v.toList();
++        return std::all_of(list.cbegin(), list.cend(), isSafePrimitive);
++    }
++    return false;
++}
++
++} // anonymous namespace
++
++void ControllerScriptInterfaceLegacy::setSharedValue(
++        const QString& entity,
++        const QString& key,
++        const QJSValue& value) {
++    auto pJsEngine = m_pScriptEngineLegacy->jsEngine();
++    VERIFY_OR_DEBUG_ASSERT(pJsEngine) {
++        return;
++    }
++    auto* pSharedData = m_pScriptEngineLegacy->getSharedData();
++    if (!pSharedData) {
++        m_pScriptEngineLegacy->throwJSError(
++                QStringLiteral("No shared data available. Make sure a valid "
++                               "namespace is defined in the mapping."));
++        return;
++    }
++
++    QVariant variant = value.toVariant();
++    if (!isSafeValue(variant)) {
++        m_pScriptEngineLegacy->throwJSError(
++                QStringLiteral("setSharedValue: value must be a SafeValue "
++                               "type (string, number, boolean, null, or an "
++                               "array of these). Got type: ") +
++                QString::fromLatin1(variant.typeName()));
++        return;
++    }
++
++    // Pass "this" as sender so we can suppress self-notifications.
++    pSharedData->set(entity, key, variant, this);
++}
++
++QJSValue ControllerScriptInterfaceLegacy::makeSharedValueConnection(
++        const QString& entity,
++        const QString& key,
++        const QJSValue& callback) {
++    auto pJsEngine = m_pScriptEngineLegacy->jsEngine();
++    VERIFY_OR_DEBUG_ASSERT(pJsEngine) {
++        return QJSValue();
++    }
++    auto* pSharedData = m_pScriptEngineLegacy->getSharedData();
++    if (!pSharedData) {
++        m_pScriptEngineLegacy->throwJSError(
++                QStringLiteral("No shared data available. Make sure a valid "
++                               "namespace is defined in the mapping."));
++        return QJSValue();
++    }
++
++    if (!callback.isCallable()) {
++        m_pScriptEngineLegacy->throwJSError(
++                QStringLiteral(
++                        "Tried to connect shared data (%1, %2) to an invalid "
++                        "callback. Make sure that your code contains no "
++                        "syntax errors.")
++                        .arg(entity, key));
++        return QJSValue();
++    }
++
++    SharedDataConnection connection;
++    connection.entity = entity;
++    connection.key = key;
++    connection.engineJSProxy = this;
++    connection.controllerEngine = m_pScriptEngineLegacy;
++    connection.callback = callback;
++    connection.id = QUuid::createUuid();
++
++    m_sharedDataConnections.append(connection);
++
++    return pJsEngine->newQObject(
++            new SharedDataConnectionJSProxy(m_sharedDataConnections.last()));
++}
++
++void ControllerScriptInterfaceLegacy::removeSharedDataConnection(
++        const SharedDataConnection& conn) {
++    VERIFY_OR_DEBUG_ASSERT(m_pScriptEngineLegacy->jsEngine()) {
++        return;
++    }
++    m_sharedDataConnections.removeAll(conn);
++}
++
++void ControllerScriptInterfaceLegacy::triggerSharedDataConnection(
++        const SharedDataConnection& conn) {
++    VERIFY_OR_DEBUG_ASSERT(m_pScriptEngineLegacy->jsEngine()) {
++        return;
++    }
++    auto* pSharedData = m_pScriptEngineLegacy->getSharedData();
++    if (!pSharedData) {
++        return;
++    }
++
++    auto pJsEngine = m_pScriptEngineLegacy->jsEngine();
++    QVariant val = pSharedData->get(conn.entity, conn.key);
++    QJSValue jsVal = val.isValid()
++            ? pJsEngine->toScriptValue(val)
++            : QJSValue(QJSValue::UndefinedValue);
++    conn.executeCallback(jsVal);
++}
++
++void ControllerScriptInterfaceLegacy::onSharedDataUpdated(
++        const QString& entity,
++        const QString& key,
++        const QVariant& value,
++        QObject* sender) {
++    // Suppress self-notifications to prevent circular signal loops.
++    if (sender == this) {
++        return;
++    }
++
++    auto pJsEngine = m_pScriptEngineLegacy->jsEngine();
++    VERIFY_OR_DEBUG_ASSERT(pJsEngine) {
++        return;
++    }
++    QJSValue jsVal = pJsEngine->toScriptValue(value);
++
++    for (auto& connection : m_sharedDataConnections) {
++        if (connection.entity == entity && connection.key == key) {
++            connection.executeCallback(jsVal);
++        }
++    }
++}
++
+ double ControllerScriptInterfaceLegacy::getParameter(const QString& group, const QString& name) {
+     ControlObjectScript* coScript = getControlObjectScript(group, name);
+     if (coScript == nullptr) {
+diff --git a/src/controllers/scripting/legacy/controllerscriptinterfacelegacy.h b/src/controllers/scripting/legacy/controllerscriptinterfacelegacy.h
+index 809d01c..872d0e9 100644
+--- a/src/controllers/scripting/legacy/controllerscriptinterfacelegacy.h
++++ b/src/controllers/scripting/legacy/controllerscriptinterfacelegacy.h
+@@ -10,6 +10,7 @@
+ class ControllerScriptEngineLegacy;
+ class ControlObjectScript;
+ class ScriptConnection;
++class SharedDataConnection;
+ class ConfigKey;
+ 
+ /// ControllerScriptInterfaceLegacy is the legacy API for controller scripts to interact
+@@ -59,6 +60,18 @@ class ControllerScriptInterfaceLegacy : public QObject {
+     Q_INVOKABLE QObject* getPlayer(const QString& group);
+     Q_INVOKABLE double getValue(const QString& group, const QString& name);
+     Q_INVOKABLE void setValue(const QString& group, const QString& name, double newValue);
++
++    // Shared Data API
++    Q_INVOKABLE QJSValue getSharedValue(
++            const QString& entity, const QString& key);
++    Q_INVOKABLE void setSharedValue(
++            const QString& entity,
++            const QString& key,
++            const QJSValue& value);
++    Q_INVOKABLE QJSValue makeSharedValueConnection(
++            const QString& entity,
++            const QString& key,
++            const QJSValue& callback);
+     Q_INVOKABLE double getParameter(const QString& group, const QString& name);
+     Q_INVOKABLE void setParameter(const QString& group, const QString& name, double newValue);
+     Q_INVOKABLE double getParameterForValue(
+@@ -118,9 +131,20 @@ class ControllerScriptInterfaceLegacy : public QObject {
+     /// Execute a ScriptConnection's JS callback
+     void triggerScriptConnection(const ScriptConnection& conn);
+ 
++    /// Disconnect and remove a SharedDataConnection JS callback
++    void removeSharedDataConnection(const SharedDataConnection& conn);
++    /// Execute a SharedDataConnection JS callback with current value
++    void triggerSharedDataConnection(const SharedDataConnection& conn);
++
+     /// Handler for timers that scripts set.
+     virtual void timerEvent(QTimerEvent* event);
+ 
++  private slots:
++    void onSharedDataUpdated(const QString& entity,
++            const QString& key,
++            const QVariant& value,
++            QObject* sender);
++
+   private:
+     QJSValue makeConnectionInternal(const QString& group,
+             const QString& name,
+@@ -156,4 +180,8 @@ class ControllerScriptInterfaceLegacy : public QObject {
+ 
+     ControllerScriptEngineLegacy* m_pScriptEngineLegacy;
+     const RuntimeLoggingCategory m_logger;
++
++    QList<SharedDataConnection> m_sharedDataConnections;
++
++    friend class ControllerSharedDataTest;
+ };
+diff --git a/src/controllers/scripting/legacy/shareddataconnection.cpp b/src/controllers/scripting/legacy/shareddataconnection.cpp
+new file mode 100644
+index 0000000..aecb285
+--- /dev/null
++++ b/src/controllers/scripting/legacy/shareddataconnection.cpp
+@@ -0,0 +1,22 @@
++#include "controllers/scripting/legacy/shareddataconnection.h"
++
++#include "controllers/scripting/legacy/controllerscriptenginelegacy.h"
++
++void SharedDataConnection::executeCallback(const QJSValue& value) const {
++    const auto args = QJSValueList{
++            value,
++            QJSValue(entity),
++            QJSValue(key),
++    };
++    QJSValue func = callback; // copy because QJSValue::call is not const
++    QJSValue result = func.call(args);
++    if (result.isError()) {
++        if (controllerEngine != nullptr) {
++            controllerEngine->showScriptExceptionDialog(result);
++        }
++        qWarning() << "ControllerEngine: Invocation of shared data connection"
++                   << id.toString()
++                   << "connected to (" + entity + ", " + key + ") failed:"
++                   << result.toString();
++    }
++}
+diff --git a/src/controllers/scripting/legacy/shareddataconnection.h b/src/controllers/scripting/legacy/shareddataconnection.h
+new file mode 100644
+index 0000000..7391d73
+--- /dev/null
++++ b/src/controllers/scripting/legacy/shareddataconnection.h
+@@ -0,0 +1,29 @@
++#pragma once
++
++#include <QJSValue>
++#include <QUuid>
++
++class ControllerScriptEngineLegacy;
++class ControllerScriptInterfaceLegacy;
++
++/// SharedDataConnection represents a subscription from a controller script
++/// to changes of a specific entity/key pair in the shared data store.
++/// The callback receives (value, entity, key) when the data changes.
++class SharedDataConnection {
++  public:
++    QString entity;
++    QString key;
++    QUuid id;
++    QJSValue callback;
++    ControllerScriptInterfaceLegacy* engineJSProxy;
++    ControllerScriptEngineLegacy* controllerEngine;
++
++    void executeCallback(const QJSValue& value) const;
++
++    inline bool operator==(const SharedDataConnection& other) const {
++        return id == other.id;
++    }
++    inline bool operator!=(const SharedDataConnection& other) const {
++        return !(*this == other);
++    }
++};
+diff --git a/src/controllers/scripting/legacy/shareddataconnectionjsproxy.cpp b/src/controllers/scripting/legacy/shareddataconnectionjsproxy.cpp
+new file mode 100644
+index 0000000..9bc473c
+--- /dev/null
++++ b/src/controllers/scripting/legacy/shareddataconnectionjsproxy.cpp
+@@ -0,0 +1,13 @@
++#include "controllers/scripting/legacy/shareddataconnectionjsproxy.h"
++
++#include "controllers/scripting/legacy/controllerscriptinterfacelegacy.h"
++#include "moc_shareddataconnectionjsproxy.cpp"
++
++void SharedDataConnectionJSProxy::disconnect() {
++    m_connection.engineJSProxy->removeSharedDataConnection(m_connection);
++    m_isConnected = false;
++}
++
++void SharedDataConnectionJSProxy::trigger() {
++    m_connection.engineJSProxy->triggerSharedDataConnection(m_connection);
++}
+diff --git a/src/controllers/scripting/legacy/shareddataconnectionjsproxy.h b/src/controllers/scripting/legacy/shareddataconnectionjsproxy.h
+new file mode 100644
+index 0000000..e83863f
+--- /dev/null
++++ b/src/controllers/scripting/legacy/shareddataconnectionjsproxy.h
+@@ -0,0 +1,32 @@
++#pragma once
++
++#include <QObject>
++#include <utility>
++
++#include "controllers/scripting/legacy/shareddataconnection.h"
++
++/// SharedDataConnectionJSProxy provides scripts with an interface to
++/// SharedDataConnection — the connection between a shared data entity/key
++/// and a JavaScript callback function.
++class SharedDataConnectionJSProxy : public QObject {
++    Q_OBJECT
++    Q_PROPERTY(QString id READ readId)
++    Q_PROPERTY(bool isConnected READ readIsConnected)
++  public:
++    SharedDataConnectionJSProxy(SharedDataConnection conn)
++            : m_connection(std::move(conn)),
++              m_isConnected(true) {
++    }
++    QString readId() const {
++        return m_connection.id.toString();
++    }
++    bool readIsConnected() const {
++        return m_isConnected;
++    }
++    Q_INVOKABLE void disconnect();
++    Q_INVOKABLE void trigger();
++
++  private:
++    SharedDataConnection m_connection;
++    bool m_isConnected;
++};
+diff --git a/src/test/controller_mapping_validation_test.h b/src/test/controller_mapping_validation_test.h
+index 45be8dc..b46308b 100644
+--- a/src/test/controller_mapping_validation_test.h
++++ b/src/test/controller_mapping_validation_test.h
+@@ -138,6 +138,17 @@ class FakeController : public Controller {
+         return {};
+     }
+ 
++    QString getSharedDataNamespace() override {
++        if (m_pMidiMapping) {
++            return m_pMidiMapping->sharedDataNamespace();
++#ifdef __HID__
++        } else if (m_pHidMapping) {
++            return m_pHidMapping->sharedDataNamespace();
++#endif
++        }
++        return {};
++    }
++
+ #ifdef MIXXX_USE_QML
+     QList<LegacyControllerMapping::QMLModuleInfo> getMappingModules() override {
+         if (m_pMidiMapping) {
+diff --git a/src/test/controllershareddata_test.cpp b/src/test/controllershareddata_test.cpp
+new file mode 100644
+index 0000000..5628192
+--- /dev/null
++++ b/src/test/controllershareddata_test.cpp
+@@ -0,0 +1,556 @@
++#include "controllers/controllershareddata.h"
++
++#include <gtest/gtest.h>
++
++#include <QElapsedTimer>
++#include <QtDebug>
++#include <memory>
++
++#include "control/controlobject.h"
++#include "control/controlpotmeter.h"
++#include "controllers/scripting/legacy/controllerscriptenginelegacy.h"
++#include "controllers/scripting/legacy/controllerscriptinterfacelegacy.h"
++#include "controllers/scripting/legacy/shareddataconnection.h"
++#include "controllers/softtakeover.h"
++#include "preferences/usersettings.h"
++#include "test/mixxxtest.h"
++#include "util/color/colorpalette.h"
++#include "util/time.h"
++
++using namespace std::chrono_literals;
++
++const RuntimeLoggingCategory kTestLogger(QString("test").toLocal8Bit());
++
++//
++// ── Unit tests for the ControllerSharedData backend ─────────────────────────
++//
++
++class ControllerSharedDataBackendTest : public ::testing::Test {
++  protected:
++    void SetUp() override {
++        m_pSharedData = std::make_unique<ControllerSharedData>();
++    }
++
++    std::unique_ptr<ControllerSharedData> m_pSharedData;
++};
++
++TEST_F(ControllerSharedDataBackendTest, GetReturnsNullForMissingNamespace) {
++    QVariant val = m_pSharedData->get("ns1", "deck1", "shift");
++    EXPECT_FALSE(val.isValid());
++}
++
++TEST_F(ControllerSharedDataBackendTest, GetReturnsNullForMissingEntity) {
++    m_pSharedData->set("ns1", "deck1", "shift", QVariant(true));
++    QVariant val = m_pSharedData->get("ns1", "deck2", "shift");
++    EXPECT_FALSE(val.isValid());
++}
++
++TEST_F(ControllerSharedDataBackendTest, GetReturnsNullForMissingKey) {
++    m_pSharedData->set("ns1", "deck1", "shift", QVariant(true));
++    QVariant val = m_pSharedData->get("ns1", "deck1", "filter");
++    EXPECT_FALSE(val.isValid());
++}
++
++TEST_F(ControllerSharedDataBackendTest, SetAndGetBool) {
++    m_pSharedData->set("ns1", "deck1", "shift", QVariant(true));
++    QVariant val = m_pSharedData->get("ns1", "deck1", "shift");
++    EXPECT_TRUE(val.isValid());
++    EXPECT_TRUE(val.toBool());
++}
++
++TEST_F(ControllerSharedDataBackendTest, SetAndGetNumber) {
++    m_pSharedData->set("ns1", "mixer", "crossfader", QVariant(0.75));
++    QVariant val = m_pSharedData->get("ns1", "mixer", "crossfader");
++    EXPECT_TRUE(val.isValid());
++    EXPECT_DOUBLE_EQ(val.toDouble(), 0.75);
++}
++
++TEST_F(ControllerSharedDataBackendTest, SetAndGetString) {
++    m_pSharedData->set("ns1", "controller", "mode", QVariant("performance"));
++    QVariant val = m_pSharedData->get("ns1", "controller", "mode");
++    EXPECT_TRUE(val.isValid());
++    EXPECT_EQ(val.toString(), QString("performance"));
++}
++
++TEST_F(ControllerSharedDataBackendTest, OverwriteValue) {
++    m_pSharedData->set("ns1", "deck1", "shift", QVariant(true));
++    m_pSharedData->set("ns1", "deck1", "shift", QVariant(false));
++    QVariant val = m_pSharedData->get("ns1", "deck1", "shift");
++    EXPECT_FALSE(val.toBool());
++}
++
++TEST_F(ControllerSharedDataBackendTest, NamespacesAreIsolated) {
++    m_pSharedData->set("ns1", "deck1", "shift", QVariant(true));
++    m_pSharedData->set("ns2", "deck1", "shift", QVariant(false));
++    QVariant val1 = m_pSharedData->get("ns1", "deck1", "shift");
++    QVariant val2 = m_pSharedData->get("ns2", "deck1", "shift");
++    EXPECT_TRUE(val1.toBool());
++    EXPECT_FALSE(val2.toBool());
++}
++
++TEST_F(ControllerSharedDataBackendTest, MultipleEntitiesAndKeys) {
++    m_pSharedData->set("ns1", "deck1", "shift", QVariant(true));
++    m_pSharedData->set("ns1", "deck1", "filter", QVariant(0.5));
++    m_pSharedData->set("ns1", "deck2", "shift", QVariant(false));
++    m_pSharedData->set("ns1", "mixer", "crossfader", QVariant(0.0));
++
++    EXPECT_TRUE(m_pSharedData->get("ns1", "deck1", "shift").toBool());
++    EXPECT_DOUBLE_EQ(m_pSharedData->get("ns1", "deck1", "filter").toDouble(), 0.5);
++    EXPECT_FALSE(m_pSharedData->get("ns1", "deck2", "shift").toBool());
++    EXPECT_DOUBLE_EQ(m_pSharedData->get("ns1", "mixer", "crossfader").toDouble(), 0.0);
++}
++
++TEST_F(ControllerSharedDataBackendTest, UpdateSignalEmitted) {
++    struct Result {
++        QString ns;
++        QString entity;
++        QString key;
++        QVariant value;
++        QObject* sender = nullptr;
++    };
++    auto received = std::make_shared<Result>();
++
++    QObject::connect(m_pSharedData.get(),
++            &ControllerSharedData::updated,
++            [&](const QString& ns,
++                    const QString& entity,
++                    const QString& key,
++                    const QVariant& value,
++                    QObject* sender) {
++                received->ns = ns;
++                received->entity = entity;
++                received->key = key;
++                received->value = value;
++                received->sender = sender;
++            });
++
++    QObject senderObj;
++    m_pSharedData->set("ns1", "deck1", "shift", QVariant(true), &senderObj);
++
++    EXPECT_EQ(received->ns, "ns1");
++    EXPECT_EQ(received->entity, "deck1");
++    EXPECT_EQ(received->key, "shift");
++    EXPECT_TRUE(received->value.toBool());
++    EXPECT_EQ(received->sender, &senderObj);
++}
++
++//
++// ── Unit tests for ControllerNamespacedSharedData ───────────────────────────
++//
++
++class NamespacedSharedDataTest : public ::testing::Test {
++  protected:
++    void SetUp() override {
++        m_pSharedData = std::make_unique<ControllerSharedData>();
++        m_pNamespaced.reset(m_pSharedData->namespaced("testNS"));
++    }
++
++    std::unique_ptr<ControllerSharedData> m_pSharedData;
++    std::unique_ptr<ControllerNamespacedSharedData> m_pNamespaced;
++};
++
++TEST_F(NamespacedSharedDataTest, GetReturnsNullForMissing) {
++    QVariant val = m_pNamespaced->get("deck1", "shift");
++    EXPECT_FALSE(val.isValid());
++}
++
++TEST_F(NamespacedSharedDataTest, SetAndGet) {
++    m_pNamespaced->set("deck1", "shift", QVariant(true));
++    QVariant val = m_pNamespaced->get("deck1", "shift");
++    EXPECT_TRUE(val.toBool());
++}
++
++TEST_F(NamespacedSharedDataTest, ReadFromOtherStore) {
++    // Set via the parent store, read via namespace wrapper
++    m_pSharedData->set("testNS", "deck1", "shift", QVariant(true));
++    QVariant val = m_pNamespaced->get("deck1", "shift");
++    EXPECT_TRUE(val.toBool());
++    // Set via wrapper, read via parent store
++    m_pNamespaced->set("deck2", "shift", QVariant(true));
++    val = m_pSharedData->get("testNS", "deck2", "shift");
++    EXPECT_TRUE(val.toBool());
++}
++
++TEST_F(NamespacedSharedDataTest, OnlyReceivesOwnNamespace) {
++    struct Result {
++        QString entity;
++        int callCount = 0;
++    };
++    auto received = std::make_shared<Result>();
++
++    QObject::connect(m_pNamespaced.get(),
++            &ControllerNamespacedSharedData::updated,
++            [&](const QString& entity,
++                    const QString& key,
++                    const QVariant& value,
++                    QObject* sender) {
++                Q_UNUSED(key);
++                Q_UNUSED(value);
++                Q_UNUSED(sender);
++                received->entity = entity;
++                received->callCount++;
++            });
++
++    m_pSharedData->set("otherNS", "deck1", "shift", QVariant(true));
++    EXPECT_EQ(received->callCount, 0);
++
++    m_pSharedData->set("testNS", "deck1", "shift", QVariant(true));
++    EXPECT_EQ(received->callCount, 1);
++    EXPECT_EQ(received->entity, "deck1");
++}
++
++TEST_F(NamespacedSharedDataTest, UpdateSignalIncludesSender) {
++    struct Result {
++        QObject* sender = nullptr;
++    };
++    auto received = std::make_shared<Result>();
++
++    QObject::connect(m_pNamespaced.get(),
++            &ControllerNamespacedSharedData::updated,
++            [&](const QString& entity,
++                    const QString& key,
++                    const QVariant& value,
++                    QObject* sender) {
++                Q_UNUSED(entity);
++                Q_UNUSED(key);
++                Q_UNUSED(value);
++                received->sender = sender;
++            });
++
++    QObject senderObj;
++    m_pNamespaced->set("deck1", "shift", QVariant(true), &senderObj);
++    EXPECT_EQ(received->sender, &senderObj);
++}
++
++//
++// ── Integration tests with the JS engine ─────────────────────────────────────
++//
++
++class ControllerSharedDataTest : public MixxxTest {
++  protected:
++    void SetUp() override {
++        mixxx::Time::setTestMode(true);
++        mixxx::Time::addTestTime(10ms);
++        m_pSharedData = std::make_shared<ControllerSharedData>(nullptr);
++        m_pEngineA = new ControllerScriptEngineLegacy(nullptr, kTestLogger);
++        m_pEngineA->setSharedData(m_pSharedData->namespaced("testNS"));
++        m_pEngineA->initialize();
++        m_pEngineB = new ControllerScriptEngineLegacy(nullptr, kTestLogger);
++        m_pEngineB->setSharedData(m_pSharedData->namespaced("testNS"));
++        m_pEngineB->initialize();
++    }
++
++    void TearDown() override {
++        delete m_pEngineA;
++        delete m_pEngineB;
++        mixxx::Time::setTestMode(false);
++    }
++
++    QJSValue evaluateA(const QString& code) {
++        return m_pEngineA->jsEngine()->evaluate(code);
++    }
++
++    QJSValue evaluateB(const QString& code) {
++        return m_pEngineB->jsEngine()->evaluate(code);
++    }
++
++    std::shared_ptr<QJSEngine> jsEngineA() {
++        return m_pEngineA->jsEngine();
++    }
++
++    std::shared_ptr<QJSEngine> jsEngineB() {
++        return m_pEngineB->jsEngine();
++    }
++
++    ControllerScriptInterfaceLegacy* interfaceA() {
++        return static_cast<ControllerScriptInterfaceLegacy*>(
++                jsEngineA()->globalObject().property("engine").toQObject());
++    }
++
++    ControllerScriptInterfaceLegacy* interfaceB() {
++        return static_cast<ControllerScriptInterfaceLegacy*>(
++                jsEngineB()->globalObject().property("engine").toQObject());
++    }
++
++    const QList<SharedDataConnection>& sharedDataConnectionsA() {
++        return interfaceA()->m_sharedDataConnections;
++    }
++
++    const QList<SharedDataConnection>& sharedDataConnectionsB() {
++        return interfaceB()->m_sharedDataConnections;
++    }
++
++    bool processEventsUntil(std::function<bool()> condition, int timeoutMs = 500) {
++        QElapsedTimer timer;
++        timer.start();
++        while (!timer.hasExpired(timeoutMs)) {
++            application()->processEvents();
++            if (condition()) {
++                return true;
++            }
++            QThread::msleep(1);
++        }
++        return false;
++    }
++
++    ControllerScriptEngineLegacy* m_pEngineA;
++    ControllerScriptEngineLegacy* m_pEngineB;
++    std::shared_ptr<ControllerSharedData> m_pSharedData;
++};
++
++TEST_F(ControllerSharedDataTest, GetSetSharedValue) {
++    // Set from C++, read from JS
++    m_pSharedData->set("testNS", "deck1", "shift", QVariant(true));
++    auto result = evaluateA(R"--(
++        let val = engine.getSharedValue("deck1", "shift");
++        if (val !== true) throw new Error("Expected true, got " + val);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    // Set from JS, read from C++
++    result = evaluateA(R"--(
++        engine.setSharedValue("deck1", "shift", false);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++    EXPECT_FALSE(m_pSharedData->get("testNS", "deck1", "shift").toBool());
++}
++
++TEST_F(ControllerSharedDataTest, GetSetNumber) {
++    auto result = evaluateA(R"--(
++        engine.setSharedValue("mixer", "crossfader", 0.75);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++    EXPECT_DOUBLE_EQ(m_pSharedData->get("testNS", "mixer", "crossfader").toDouble(), 0.75);
++
++    result = evaluateA(R"--(
++        let val = engine.getSharedValue("mixer", "crossfader");
++        if (val !== 0.75) throw new Error("Expected 0.75, got " + val);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++}
++
++TEST_F(ControllerSharedDataTest, GetSetString) {
++    auto result = evaluateA(R"--(
++        engine.setSharedValue("controller", "mode", "performance");
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++    EXPECT_EQ(m_pSharedData->get("testNS", "controller", "mode").toString(),
++            QString("performance"));
++
++    result = evaluateA(R"--(
++        let val = engine.getSharedValue("controller", "mode");
++        if (val !== "performance") throw new Error("Expected performance, got " + val);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++}
++
++TEST_F(ControllerSharedDataTest, GetNonExistentReturnsUndefined) {
++    auto result = evaluateA(R"--(
++        let val = engine.getSharedValue("deck1", "nonexistent");
++        if (val !== undefined) throw new Error("Expected undefined, got " + typeof val);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++}
++
++TEST_F(ControllerSharedDataTest, CrossEngineSharedValue) {
++    // Set from engine A, read from engine B
++    auto result = evaluateA(R"--(
++        engine.setSharedValue("deck1", "shift", true);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    result = evaluateB(R"--(
++        let val = engine.getSharedValue("deck1", "shift");
++        if (val !== true) throw new Error("Expected true, got " + val);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++}
++
++TEST_F(ControllerSharedDataTest, SharedValueConnectionCallback) {
++    // Engine B subscribes, engine A changes value.
++    // Engine B's callback should fire.
++    auto result = evaluateB(R"--(
++        var receivedValue = undefined;
++        var receivedEntity = undefined;
++        var receivedKey = undefined;
++        engine.makeSharedValueConnection("deck1", "shift", function(value, entity, key) {
++            receivedValue = value;
++            receivedEntity = entity;
++            receivedKey = key;
++        });
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    // Engine A sets the value
++    result = evaluateA(R"--(
++        engine.setSharedValue("deck1", "shift", true);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++    application()->processEvents();
++
++    // Verify the callback was invoked with correct args
++    result = evaluateB(R"--(
++        if (receivedValue !== true) throw new Error("Expected true, got " + receivedValue);
++        if (receivedEntity !== "deck1") throw new Error("Expected deck1, got " + receivedEntity);
++        if (receivedKey !== "shift") throw new Error("Expected shift, got " + receivedKey);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++}
++
++TEST_F(ControllerSharedDataTest, SelfNotificationSuppressed) {
++    // Engine A subscribes and then sets the value itself.
++    // The callback should NOT fire because self-notifications are suppressed.
++    auto result = evaluateA(R"--(
++        var callbackCalled = false;
++        engine.makeSharedValueConnection("deck1", "shift", function(value, entity, key) {
++            callbackCalled = true;
++        });
++        engine.setSharedValue("deck1", "shift", true);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++    application()->processEvents();
++
++    result = evaluateA(R"--(
++        if (callbackCalled) throw new Error("Callback should not have been called for self-update");
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++}
++
++TEST_F(ControllerSharedDataTest, ConnectionOnlyFiresForMatchingEntityKey) {
++    auto result = evaluateA(R"--(
++        var callCount = 0;
++        engine.makeSharedValueConnection("deck1", "shift", function(value) {
++            callCount++;
++        });
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    // Set different entity/key from C++ (same namespace) — shouldn't trigger
++    m_pSharedData->set("testNS", "deck2", "shift", QVariant(true));
++    application()->processEvents();
++
++    result = evaluateA(R"--(
++        if (callCount !== 0) throw new Error("Expected 0 calls, got " + callCount);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    // Set matching entity/key from C++ — should trigger
++    m_pSharedData->set("testNS", "deck1", "shift", QVariant(true));
++    application()->processEvents();
++
++    result = evaluateA(R"--(
++        if (callCount !== 1) throw new Error("Expected 1 call, got " + callCount);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++}
++
++TEST_F(ControllerSharedDataTest, ConnectionCanDisconnect) {
++    auto result = evaluateA(R"--(
++        var callbackCalled = false;
++        var conn = engine.makeSharedValueConnection("deck1", "shift", function(value) {
++            callbackCalled = true;
++        });
++        if (!conn.isConnected) throw new Error("Connection should start connected");
++        conn.disconnect();
++        if (conn.isConnected) throw new Error("Connection should be disconnected");
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    // Set value from C++ — callback should NOT fire after disconnect
++    m_pSharedData->set("testNS", "deck1", "shift", QVariant(true));
++    application()->processEvents();
++
++    result = evaluateA(R"--(
++        if (callbackCalled) throw new Error("Callback should not fire after disconnect");
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    EXPECT_TRUE(sharedDataConnectionsA().isEmpty());
++}
++
++TEST_F(ControllerSharedDataTest, ConnectionCanTrigger) {
++    auto result = evaluateA(R"--(
++        var triggerCalled = false;
++        var conn = engine.makeSharedValueConnection("deck1", "shift", function(value) {
++            triggerCalled = true;
++        });
++        conn.trigger();
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    result = evaluateA(R"--(
++        if (!triggerCalled) throw new Error("trigger() should have called callback");
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++}
++
++TEST_F(ControllerSharedDataTest, NamespacePreventsCrossNamespaceLeak) {
++    // Create a separate engine with a different namespace
++    auto* pEngineC = new ControllerScriptEngineLegacy(nullptr, kTestLogger);
++    pEngineC->setSharedData(m_pSharedData->namespaced("otherNS"));
++    pEngineC->initialize();
++
++    // Engine A sets deck1/shift in testNS
++    auto result = evaluateA(R"--(
++        engine.setSharedValue("deck1", "shift", true);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    // Verify the value exists in testNS
++    EXPECT_TRUE(m_pSharedData->get("testNS", "deck1", "shift").toBool());
++
++    // Engine C (otherNS) should not see it
++    auto resultC = pEngineC->jsEngine()->evaluate(R"--(
++        let val = engine.getSharedValue("deck1", "shift");
++        if (val !== undefined) throw new Error("Expected undefined in other namespace, got " + val);
++    )--");
++    EXPECT_FALSE(resultC.isError()) << resultC.toString().toStdString();
++
++    delete pEngineC;
++}
++
++TEST_F(ControllerSharedDataTest, SetAndGetArrayValue) {
++    auto result = evaluateA(R"--(
++        engine.setSharedValue("deck1", "hotcues", [1, 2, 3]);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    QVariant val = m_pSharedData->get("testNS", "deck1", "hotcues");
++    EXPECT_TRUE(val.isValid());
++    QVariantList list = val.toList();
++    EXPECT_EQ(list.size(), 3);
++}
++
++TEST_F(ControllerSharedDataTest, SetAndGetNullValue) {
++    auto result = evaluateA(R"--(
++        engine.setSharedValue("deck1", "status", null);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    QVariant val = m_pSharedData->get("testNS", "deck1", "status");
++    EXPECT_TRUE(val.isValid());
++    EXPECT_TRUE(val.isNull());
++}
++
++TEST_F(ControllerSharedDataTest, MultipleConnectionsSameEntityKey) {
++    auto result = evaluateB(R"--(
++        var count1 = 0;
++        var count2 = 0;
++        engine.makeSharedValueConnection("deck1", "shift", function(value) {
++            count1++;
++        });
++        engine.makeSharedValueConnection("deck1", "shift", function(value) {
++            count2++;
++        });
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++
++    m_pSharedData->set("testNS", "deck1", "shift", QVariant(true));
++    application()->processEvents();
++
++    result = evaluateB(R"--(
++        if (count1 !== 1) throw new Error("Expected count1=1, got " + count1);
++        if (count2 !== 1) throw new Error("Expected count2=1, got " + count2);
++    )--");
++    EXPECT_FALSE(result.isError()) << result.toString().toStdString();
++}

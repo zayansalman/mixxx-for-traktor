@@ -1,0 +1,11 @@
+# Created by scripts/build-macos.sh
+/work/
+/dist/
+*.dmg
+
+# Python virtual environments
+venv/
+.venv/
+
+# macOS
+.DS_Store
