@@ -26,7 +26,7 @@ Only the S4 MK3 is covered for now. Other Traktor controllers aren't part of thi
 
 ## Install
 
-1. Download the latest zip from the [Releases page](https://github.com/zayansalman/mixxx-for-traktor/releases). No release there yet? See [Build from source](#build-from-source).
+1. Download `Mixxx-for-Traktor-<version>-macOS-arm64.zip` from the [Releases page](https://github.com/zayansalman/mixxx-for-traktor/releases) (the source archive and checksums are there too). Or [build it from source](#build-from-source).
 2. Double-click the zip, then drag **Mixxx for Traktor.app** into your **Applications** folder.
 3. Open it. The app isn't notarized by Apple, so macOS blocks it the first time:
    - **macOS 13 and 14:** in Applications, right-click (or Control-click) the app, choose **Open**, then click **Open** again.

@@ -29,6 +29,7 @@ DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 PATCH_DIR="$ROOT_DIR/patches"
 
 APP_NAME="Mixxx for Traktor"
+APP_BUNDLE_ID="io.github.zayansalman.mixxx-for-traktor"
 TRIPLET="arm64-osx-min1100-release"
 # Versions used for the project's builds. Only installed if cmake or ninja
 # are missing (or cmake is older than Mixxx needs).
@@ -364,6 +365,20 @@ verify_app() {
         die "the S4 MK3 screen mapping is missing from $app"
 }
 
+# Gives the app its own name and identifier (so it doesn't clash with the
+# official Mixxx) and ships the FDK AAC license next to Mixxx's licenses.
+name_app() {
+    local app="$1" plist="$1/Contents/Info.plist" key
+    log "Naming the app $APP_NAME ($APP_BUNDLE_ID)"
+    for key in CFBundleName CFBundleDisplayName; do
+        /usr/libexec/PlistBuddy -c "Set :$key $APP_NAME" "$plist" 2>/dev/null ||
+            /usr/libexec/PlistBuddy -c "Add :$key string $APP_NAME" "$plist"
+    done
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $APP_BUNDLE_ID" "$plist"
+    cp -f "$MIXXX_VCPKG_ROOT/installed/$TRIPLET/share/fdk-aac/copyright" \
+        "$app/Contents/Resources/licenses/FDK-AAC.txt"
+}
+
 package_app() {
     step "Packaging $APP_NAME.app"
     local stage="$WORK_DIR/inst" install_log="$WORK_DIR/install.log"
@@ -394,6 +409,8 @@ package_app() {
     log "Adding the screens' splash logo"
     mkdir -p "$app/Contents/Resources/images/templates"
     cp -f "$SRC_DIR/res/images/templates/logo_mixxx.png" "$app/Contents/Resources/images/templates/"
+
+    name_app "$app"
 
     log "Signing (ad-hoc, no entitlements, not sandboxed)"
     sign_app "$app"

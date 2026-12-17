@@ -22,7 +22,9 @@ A release of Mixxx for Traktor.app is built with `scripts/build-macos.sh` from t
 - Mixxx, built from the commit above with the patches in `patches/` applied.
 - Libraries from Mixxx's official macOS dependency kit (`mixxx-deps-2.7-arm64-osx-rel-ee6dc7fe`), linked into the app or bundled with it.
 
-The app includes Mixxx's full license file, with the licenses of the libraries it ships, at `Mixxx for Traktor.app/Contents/Resources/licenses/LICENSE`.
+The app includes Mixxx's full license file, with the licenses of the libraries it ships, at `Mixxx for Traktor.app/Contents/Resources/licenses/LICENSE`. It also links the FDK AAC codec (the Fedora-approved build without HE-AAC, used by FFmpeg in Mixxx's dependency kit); its license is in `Contents/Resources/licenses/FDK-AAC.txt`.
+
+Each release also has a `-source.tar.gz` with the exact Mixxx source the app was built from, patches included.
 
 ## Not affiliated
 
