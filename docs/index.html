@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mixxx for Traktor: free Traktor Pro alternative for S4 MK3</title>
-<meta name="description" content="Free, open-source DJ software for the Traktor Kontrol S4 MK3 on Mac: working controller screens, rekordbox USB support and CDJ-style waveforms.">
+<title>Mixxx for Traktor: a Mixxx fork with S4 MK3 screens on Mac</title>
+<meta name="description" content="A fork of Mixxx that makes the Traktor Kontrol S4 MK3 screens work on Mac, with CDJ-style waveforms, deck-following screens and a track list.">
 <link rel="canonical" href="https://zayansalman.github.io/mixxx-for-traktor/">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Mixxx for Traktor: open-source DJ software for the S4 MK3 on Mac">
-<meta property="og:description" content="Working S4 MK3 screens, rekordbox USB support, CDJ-style waveforms. Free and open source.">
+<meta property="og:title" content="Mixxx for Traktor: a Mixxx fork with S4 MK3 screens on Mac">
+<meta property="og:description" content="Mixxx plus working Traktor Kontrol S4 MK3 screens on Mac. Free and open source.">
 <meta property="og:url" content="https://zayansalman.github.io/mixxx-for-traktor/">
 <meta property="og:image" content="https://zayansalman.github.io/mixxx-for-traktor/images/banner.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -17,7 +17,8 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Mixxx for Traktor",
-  "description": "Free, open-source DJ software for the Native Instruments Traktor Kontrol S4 MK3 on Mac, built on Mixxx.",
+  "description": "A fork of Mixxx that makes the Traktor Kontrol S4 MK3 screens work on Mac.",
+  "isBasedOn": "https://mixxx.org",
   "applicationCategory": "MultimediaApplication",
   "operatingSystem": "macOS 13 or newer (Apple Silicon)",
   "softwareVersion": "1.0.0-beta.1",
@@ -38,29 +39,33 @@
   h2 { margin-top: 2.2rem; color: var(--accent); }
   h3 { margin-bottom: 0; }
   a { color: #6fb3ff; }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+  td, th { border: 1px solid #2a2a33; padding: 8px 10px; text-align: left; vertical-align: top; }
   .button { display: inline-block; background: var(--accent); color: #111; font-weight: 700; padding: 12px 20px; border-radius: 10px; text-decoration: none; margin-right: 10px; }
   footer { margin-top: 48px; font-size: .85rem; color: #9a9aa5; border-top: 1px solid #2a2a33; padding-top: 16px; }
 </style>
 </head>
 <body>
 <main>
-<img src="images/banner.png" width="1280" height="640" alt="Mixxx for Traktor: open-source DJ software for the Traktor Kontrol S4 MK3 on Mac">
-<h1>Free, open-source DJ software for the Traktor Kontrol S4 MK3 on Mac</h1>
-<p>Mixxx for Traktor is an alternative to Traktor Pro built on <a href="https://mixxx.org">Mixxx</a>. It plays your rekordbox USB sticks and shows CDJ-style waveforms and a track list on the S4 MK3's own screens.</p>
+<img src="images/banner.png" width="1280" height="640" alt="Mixxx for Traktor: a Mixxx fork with Traktor Kontrol S4 MK3 screens on Mac">
+<h1>A Mixxx fork with working Traktor Kontrol S4 MK3 screens on Mac</h1>
+<p><a href="https://mixxx.org">Mixxx</a> is a great free DJ app, and on a Mac it already runs the S4 MK3's buttons, jog wheels and sound. It can't use the controller's two screens there: the released Mixxx (2.5.6) doesn't support them, and the 2.7 development version crashes when they start. This fork adds them.</p>
 <p>
   <a class="button" href="https://github.com/zayansalman/mixxx-for-traktor/releases">Download for Mac</a>
   <a href="https://github.com/zayansalman/mixxx-for-traktor">Source on GitHub</a>
 </p>
 
-<h2>Features</h2>
-<ul>
-  <li>Both Traktor Kontrol S4 MK3 screens working on macOS (Apple Silicon)</li>
-  <li>rekordbox USB and SD card support: playlists, beatgrids, hot cues, memory cues</li>
-  <li>CDJ-style zoomed, scrolling multicolour waveform with beat lines and a phase meter</li>
-  <li>Screens follow the deck A/C and B/D buttons (beta)</li>
-  <li>Track list on the controller screen while you browse (beta)</li>
-  <li>Opens Traktor, Serato and iTunes libraries too</li>
-</ul>
+<h2>Mixxx compared with this fork</h2>
+<table>
+  <tr><th></th><th>Mixxx</th><th>This fork</th></tr>
+  <tr><td>S4 MK3 buttons, jog wheels and sound</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>S4 MK3 screens on a Mac</td><td>No (2.5.6), crashes (2.7 dev)</td><td>Yes</td></tr>
+  <tr><td>Scrolling waveform on the screens</td><td>Only while you touch a jog wheel</td><td>Always on, CDJ-style, with beat lines and a phase meter</td></tr>
+  <tr><td>Screens follow the deck A/C and B/D buttons</td><td>No</td><td>Yes (beta)</td></tr>
+  <tr><td>Track list on the screens</td><td>No</td><td>Yes (beta)</td></tr>
+  <tr><td>Crashes on Dock quit or controller dropout</td><td>Can happen</td><td>Fixed</td></tr>
+</table>
+<p>Don't need the screens, or on Linux? Use <a href="https://mixxx.org/download/">Mixxx</a>. Everything else in Mixxx is unchanged here, including rekordbox USB support.</p>
 
 <h2>Use rekordbox files with the S4 MK3</h2>
 <ol>
