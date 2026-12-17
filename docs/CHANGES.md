@@ -24,7 +24,7 @@ Mixxx for Traktor is Mixxx `main` at commit [`64c1cbec91a86bf72fdbaedd5cf750275b
 
 **Side effect:** Qt Quick now uses OpenGL for everything on macOS, not only for the controller screens. Apple has deprecated OpenGL, though it still works.
 
-**Upstream:** proposed in [mixxxdj/mixxx#17439](https://github.com/mixxxdj/mixxx/pull/17439), which was closed because OpenGL is deprecated on macOS. A rework that renders the screens with Metal, through Qt's RHI, is being prepared separately.
+**Upstream:** first proposed in [mixxxdj/mixxx#17439](https://github.com/mixxxdj/mixxx/pull/17439), closed because OpenGL is deprecated on macOS. A rework that renders the screens with Metal, through Qt's RHI, is under review in [mixxxdj/mixxx#17712](https://github.com/mixxxdj/mixxx/pull/17712). Once it lands, this patch can be dropped.
 
 ## 0002: Quitting from the Dock
 
@@ -98,4 +98,4 @@ Done by `scripts/build-macos.sh`, not by the patches:
 ## Not included
 
 - **Reconnecting a controller that drops out.** Mixxx only looks for controllers when it starts, and its code warns that adding devices while it runs isn't safe yet. If the S4 MK3 drops out, quit and restart Mixxx.
-- **Rendering with Metal.** Patch 0001 switches Qt Quick to OpenGL on macOS. A rework that renders controller screens with Metal through Qt's RHI is being prepared for Mixxx itself.
+- **Rendering with Metal.** Patch 0001 switches Qt Quick to OpenGL on macOS. The Metal version is under review upstream in [mixxxdj/mixxx#17712](https://github.com/mixxxdj/mixxx/pull/17712).
